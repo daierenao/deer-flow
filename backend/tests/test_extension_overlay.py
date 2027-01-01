@@ -81,6 +81,7 @@ def _write_dist(
     requires: tuple[str, ...],
     module: str | None = None,
     entry: tuple[str, str] | None = None,
+    entry_points_text: str | None = None,
 ) -> Path:
     if module is not None:
         package_dir = target / module
@@ -94,8 +95,10 @@ def _write_dist(
     metadata_lines.extend(f"Requires-Dist: {require}" for require in requires)
     (dist_info / "METADATA").write_text("\n".join(metadata_lines) + "\n", encoding="utf-8")
     if module is not None:
-        entry_name, use = entry or (module.replace("deerflow_extension_", ""), f"{module}:install")
-        (dist_info / "entry_points.txt").write_text(f"[deerflow.extensions]\n{entry_name} = {use}\n", encoding="utf-8")
+        if entry_points_text is None:
+            entry_name, use = entry or (module.replace("deerflow_extension_", ""), f"{module}:install")
+            entry_points_text = f"[deerflow.extensions]\n{entry_name} = {use}\n"
+        (dist_info / "entry_points.txt").write_text(entry_points_text, encoding="utf-8")
         (dist_info / "RECORD").write_text(
             f"{module}/__init__.py,sha256=ZGVtbw==,{len(DEMO_MODULE)}\n{dist_info_name}/RECORD,,\n",
             encoding="utf-8",
@@ -117,6 +120,7 @@ def _installer(packages: dict[str, dict[str, object]], calls: list[list[str]]):
                 requires=tuple(spec.get("requires", DEFAULT_REQUIRES)),
                 module=spec.get("module", "deerflow_extension_demo"),
                 entry=spec.get("entry"),
+                entry_points_text=spec.get("entry_points"),
             )
         else:
             for dependency in command[command.index("--") + 1 :]:
@@ -429,6 +433,44 @@ def test_overlay_install_rejects_a_distribution_config_yaml_already_configures(o
         ExtensionManager(project).install("deerflow-extension-demo==1.2.3", yes=True)
     assert calls == []
     assert not (overlay_env / "manifest.json").exists()
+
+
+def test_overlay_entry_point_keeps_importlib_metadata_semantics(overlay_env, tmp_path, monkeypatch):
+    project, _ = _write_project(tmp_path)
+    packages = _default_packages()
+    packages["deerflow-extension-demo"]["entry_points"] = "[DEFAULT]\nnote = 100%safe\n[deerflow.extensions]\nMyExt = deerflow_extension_demo:install\n"
+    monkeypatch.setattr(overlay, "_run_uv", _installer(packages, []))
+
+    installed = ExtensionManager(project).install("deerflow-extension-demo==1.2.3", yes=True)
+
+    assert installed.name == "MyExt"
+    assert _manifest(overlay_env)["extensions"][0]["name"] == "MyExt"
+
+
+def test_overlay_entry_point_name_conflicts_case_sensitively_with_config_yaml(overlay_env, tmp_path, monkeypatch):
+    project, _ = _write_project(
+        tmp_path,
+        "plugins:\n  - name: MyExt\n    package: deerflow-extension-other\n    use: other_extension:install\n",
+    )
+    packages = _default_packages()
+    packages["deerflow-extension-demo"]["entry"] = ("MyExt", "deerflow_extension_demo:install")
+    monkeypatch.setattr(overlay, "_run_uv", _installer(packages, []))
+
+    with pytest.raises(ValueError, match="config.yaml already configures extension name 'MyExt'"):
+        ExtensionManager(project).install("deerflow-extension-demo==1.2.3", yes=True)
+    assert not (overlay_env / "manifest.json").exists()
+
+
+def test_list_configured_without_config_yaml_keeps_overlay_entries(overlay_env, tmp_path, monkeypatch):
+    project, config_path = _write_project(tmp_path)
+    monkeypatch.setattr(overlay, "_run_uv", _installer(_default_packages(), []))
+    ExtensionManager(project, config_path=config_path).install("deerflow-extension-demo==1.2.3", yes=True)
+    config_path.unlink()
+
+    configured = ExtensionManager(project, config_path=config_path).list_configured()
+
+    assert [item.name for item in configured] == ["demo"]
+    assert configured[0].origin == "overlay"
 
 
 def test_overlay_install_and_upgrade_transitions(overlay_env, tmp_path, monkeypatch):

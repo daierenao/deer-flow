@@ -38,7 +38,6 @@ only and has no online write API. The CLI is the only writer.
 
 from __future__ import annotations
 
-import configparser
 import csv
 import email.parser
 import getpass
@@ -338,19 +337,18 @@ def _read_distribution_metadata(dist_info: Path) -> tuple[str, str, list[str]]:
 
 
 def _read_entry_point(dist_info: Path) -> tuple[str, str]:
-    entry_points_file = dist_info / "entry_points.txt"
-    if not entry_points_file.is_file():
+    # Read through importlib.metadata, the parser the runtime loader also uses:
+    # it keeps entry-point names case-sensitive, treats [DEFAULT] as its own
+    # group and never interpolates ``%`` in values.
+    distribution = importlib.metadata.PathDistribution(dist_info)
+    entry_points = [entry_point for entry_point in distribution.entry_points if entry_point.group == _ENTRY_POINT_GROUP]
+    if not entry_points:
         raise ValueError("extension declares no entry point")
-    parser = configparser.ConfigParser()
-    parser.read(entry_points_file, encoding="utf-8")
-    if not parser.has_section(_ENTRY_POINT_GROUP):
-        raise ValueError("extension declares no entry point")
-    items = list(parser.items(_ENTRY_POINT_GROUP))
-    if len(items) != 1:
+    if len(entry_points) != 1:
         raise ValueError("extension must declare exactly one entry point")
-    name, use = items[0]
-    _validate_entry_point(name, use)
-    return name, use
+    entry_point = entry_points[0]
+    _validate_entry_point(entry_point.name, entry_point.value)
+    return entry_point.name, entry_point.value
 
 
 def _run_uv_target(site_dir: Path, arguments: list[str], *, backend_dir: Path) -> None:

@@ -552,7 +552,12 @@ class ExtensionManager:
         """Return configured extensions in their deterministic load order."""
         from deerflow.extensions.loader import ExtensionSpec
 
-        _, plugins = self._read_plugins()
+        # Overlay entries live in the manifest, so an overlay-only deployment
+        # (read-only ConfigMap without config.yaml) still has an inventory.
+        if self.config_path.is_file() or not _overlay_extension_enabled():
+            _, plugins = self._read_plugins()
+        else:
+            plugins = []
         configured: list[ConfiguredExtension] = []
         for plugin in plugins:
             spec = ExtensionSpec.model_validate(plugin)
